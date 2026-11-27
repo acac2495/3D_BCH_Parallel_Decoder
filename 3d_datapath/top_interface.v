@@ -1,6 +1,7 @@
 `include "top_3d.v"
 `include "synchronizer.v"
 `include "debouncer.v"
+`include "uart_tx.v"
 
 module top_interface(clk, rst, start_master, done_master, leds);
     input clk, rst, start_master;
