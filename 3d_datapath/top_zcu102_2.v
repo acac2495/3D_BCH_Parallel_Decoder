@@ -6,7 +6,8 @@ module top_zcu102 (
     input        CPU_RESET,      // active-high pushbutton
     input        GPIO_SW_N,      // start_master
     output       done_master,
-    output [7:0] GPIO_LED
+    output [7:0] GPIO_LED,
+    output       UART_TXD        // to CP2108 USB-UART (FPGA pin F13)
 );
     wire clk_300_ibuf, clk_fb, clk_80_raw, clk_80, mmcm_locked;
 
@@ -34,6 +35,7 @@ module top_zcu102 (
         .clk(clk_80), .rst(rst_int),
         .start_master(GPIO_SW_N),
         .done_master(done_master),
-        .leds(GPIO_LED)
+        .leds(GPIO_LED),
+        .uart_txd(UART_TXD)
     );
 endmodule

@@ -3,23 +3,22 @@
 `include "debouncer.v"
 `include "uart_tx.v"
 
-module top_interface(clk, rst, start_master, done_master, leds);
+module top_interface(clk, rst, start_master, done_master, leds, uart_txd);
     input clk, rst, start_master;
     output reg done_master;
     output reg [7:0] leds;
+    output uart_txd;                          // serial output -> FPGA pin F13 (USB-UART bridge)
 
     localparam N = 15;
     localparam M = 4;
     localparam T = 2;
     localparam MAX_ITER = 5;
     localparam NUM_VECTORS = 5;
-    localparam NUM_BYTES = (N*N*N)/8;
+    localparam NUM_BYTES = (N*N*N + 7)/8;     // 422 (rounded UP; 3375 bits need 422 bytes)
 
     (* rom_style = "block" *) reg [N*N*N-1:0] cube_in_mem [0:NUM_VECTORS-1];
     reg [N*N*N-1:0] cube_in;
     reg [3:0] vector_idx;
-
-    (* ram_style = "block" *) reg [7:0] uart_bram [0:NUM_BYTES];
 
     reg start_3d;
     wire done_3d, fail_3d;
@@ -56,20 +55,21 @@ module top_interface(clk, rst, start_master, done_master, leds);
         .cube_out(cube_out)
     );
 
-    reg [7:0] uart_send_data;
-    reg [$clog2(NUM_BYTES)-1:0] uart_byte_idx;
-    reg uart_start, uart_cont;
-    wire uart_done;
+    // ---------------- UART ----------------
+    reg  [7:0] uart_send_data;
+    reg        uart_start;                    // one-cycle pulse
+    reg        uart_sending;                  // a byte is in flight
+    wire       uart_done;                     // one-cycle pulse: byte finished
+    reg  [$clog2(NUM_BYTES)-1:0] uart_byte_idx;
+    reg  [NUM_BYTES*8-1:0] result_shift;      // result cube, shifted right 8 bits per byte sent
 
-    reg uart_done_full;
-
-    uart_tx #(.CLOCK_FREQUENCY(80000000), .BAUDRATE(115200)) UART_TX_INST (
+    uart_tx #(.CLOCK_FREQ(80000000), .BAUDRATE(115200)) UART_TX_INST (
         .clk(clk),
         .rst(rst),
         .send_data(uart_send_data),
         .start(uart_start),
-        .cont(uart_cont),
-        .uart_tx(uart_done)
+        .uart_tx(uart_txd),
+        .done(uart_done)
     );
 
     initial begin
@@ -83,9 +83,9 @@ module top_interface(clk, rst, start_master, done_master, leds);
     localparam TOP_BUFFER = 4;
     reg [2:0] top_state;
 
-    integer i;
-
     always @(posedge clk) begin
+        uart_start <= 0;                      // default: pulse only when set below
+
         if(rst) begin
             top_state <= TOP_IDLE;
             vector_idx <= 0;
@@ -93,14 +93,10 @@ module top_interface(clk, rst, start_master, done_master, leds);
             leds <= 0;
             done_master <= 0;
 
-            uart_start <= 0;
-            uart_cont <= 0;
+            uart_sending <= 0;
             uart_send_data <= 0;
             uart_byte_idx <= 0;
-            uart_done_full <= 0;
-            for(i = 0; i < NUM_BYTES; i = i + 1) begin
-                uart_bram[i] <= 8'b0;
-            end
+            result_shift <= 0;
         end
         else begin
             case(top_state)
@@ -111,12 +107,6 @@ module top_interface(clk, rst, start_master, done_master, leds);
                         leds <= 0;
                         vector_idx <= 0;
                         done_master <= 0;
-
-                        uart_start <= 0;
-                        uart_cont <= 0;
-                        uart_send_data <= 0;
-                        uart_byte_idx <= 0;
-                        uart_done_full <= 0;
                     end
                 end
                 TOP_START : begin
@@ -131,31 +121,32 @@ module top_interface(clk, rst, start_master, done_master, leds);
                         if(~fail_3d && cube_out == 0) begin
                             leds <= leds + 1;
                         end
-                        for(i = 0; i < NUM_BYTES; i = i + 1) begin
-                            uart_bram[i] <= cube_out[i*8 +: 8];
-                        end
+                        result_shift <= {{(NUM_BYTES*8 - N*N*N){1'b0}}, cube_out};
+                        uart_byte_idx <= 0;
+                        uart_sending <= 0;
                         top_state <= TOP_UART;
                     end
                 end
                 TOP_UART : begin
-                    uart_start <= 1;
-                    uart_cont <= 1;
-                    uart_send_data <= uart_bram[uart_byte_idx];
-                    if(uart_done) begin
+                    if(!uart_sending) begin
+                        // launch next byte
+                        uart_send_data <= result_shift[7:0];
+                        uart_start <= 1;
+                        uart_sending <= 1;
+                    end
+                    else if(uart_done) begin
+                        // byte finished: move to the next one
+                        uart_sending <= 0;
+                        result_shift <= result_shift >> 8;
                         uart_byte_idx <= uart_byte_idx + 1;
-                        if(uart_byte_idx == NUM_BYTES) begin
-                            uart_start <= 0;
-                            uart_cont <= 0;
-                            uart_byte_idx <= 0;
+                        if(uart_byte_idx == NUM_BYTES-1) begin
                             top_state <= TOP_BUFFER;
-                            uart_done_full <= 1;
                         end
                     end
                 end
                 TOP_BUFFER : begin
-                    uart_done_full <= 0;
                     if (vector_idx == NUM_VECTORS) begin
-                        done_master <= 1;               
+                        done_master <= 1;
                         top_state <= TOP_IDLE;
                     end
                     else begin
@@ -167,5 +158,5 @@ module top_interface(clk, rst, start_master, done_master, leds);
             endcase
         end
     end
-    
+
 endmodule
